@@ -35,10 +35,14 @@ Tested with:
   - **Key presses**: real US-layout key presses. This is the mode for RDP, ScreenConnect and Datto
   - **Unicode**: sends characters directly, in any language, for Mac apps and VNC
 - Converts tabs to spaces, so Tab does not trigger autocomplete in PowerShell
+- **PowerShell mode**: line breaks typed as Shift+Return, so a multi-line script arrives as one
+  block and runs once at the end
+- Optional **snippets**: save text you type often and type it from the panel
 - Replaces curly quotes and long dashes with their plain forms in Key presses mode
 - Optional: clear the clipboard after typing, for passwords. It is kept if any character was skipped
 - Launch at login
-- No network access, and the clipboard text is never shown or stored
+- No network access, and the clipboard text is never shown or stored (snippets are stored,
+  see [Snippets](#snippets))
 
 ## Install
 
@@ -101,6 +105,30 @@ the screen and waits a few seconds: press the shortcut again to type anyway, or 
 | Long text | Typing will take a minute or more. |
 
 The same warnings appear in the panel. The **Type Clipboard** button there starts right away.
+
+### PowerShell mode
+
+Normally every line break is typed as Return, so a PowerShell console runs each line as soon
+as it arrives. A script with an `else` on its own line then fails, and a mistake halfway
+through still runs everything before it.
+
+With **PowerShell mode** on, line breaks are typed as Shift+Return, which in PowerShell adds a
+line without running it. The whole script arrives as one block: press Return to run it, or
+turn on **Press Return at the end**. Line breaks at the very end of the text stay ordinary
+Returns.
+
+It also helps in chat boxes (Teams, Slack) where Return sends the message. In cmd,
+Shift+Return is just Return, so the mode makes no difference there.
+
+### Snippets
+
+Turn on **Snippets** in the panel's options to show a Snippets card. Click **+** to add a
+snippet, or to save what is on the clipboard as one. Click **Type** next to a snippet to type
+it into the window you were in, with the same settings as the clipboard. Turning the option off
+hides the card and keeps the snippets.
+
+Snippets are saved unencrypted in ClipTyper's settings on your Mac, so do not store passwords
+in them.
 
 ## Things to know
 
@@ -176,8 +204,9 @@ Sources/ClipTyper/
   HotKeyCenter.swift     global shortcuts
   Shortcut.swift         shortcut model and its display name
   KeyMap.swift           which physical key produces which character
-  TextPreparation.swift  text clean-up, pre-typing checks and estimates
-Tests/ClipTyperTests/    unit tests for the key map and the text checks
+  TextPreparation.swift  text clean-up, line breaks, pre-typing checks and estimates
+  Snippets.swift         saved snippets and the window to edit them
+Tests/ClipTyperTests/    unit tests for the key map, the text checks and snippets
 Resources/AppIcon.icns   app icon
 build.sh                 builds, signs and installs the app
 setup-signing.sh         one-time signing certificate

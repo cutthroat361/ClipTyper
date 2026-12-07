@@ -3,6 +3,10 @@ import SwiftUI
 
 let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
 
+/// Height of one row in the Snippets card. Past five rows the list scrolls.
+private let snippetRowHeight: CGFloat = 24
+private let visibleSnippetRows = 5
+
 /// A rounded, slightly tinted box that groups related controls in the panel.
 struct Card<Content: View>: View {
     let content: Content
@@ -37,6 +41,22 @@ struct KeyCap: View {
     }
 }
 
+/// A checkbox label with a short explanation under it.
+struct OptionLabel: View {
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+            Text(detail)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// The panel that opens from the menu-bar icon.
 struct PanelView: View {
     @ObservedObject var model: AppModel
@@ -48,6 +68,9 @@ struct PanelView: View {
                 permissionCard
             }
             clipboardCard
+            if model.snippetsEnabled {
+                snippetsCard
+            }
             shortcutCard
             typingCard
             optionsCard
@@ -116,6 +139,70 @@ struct PanelView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var snippetsCard: some View {
+        Card {
+            HStack {
+                Text("Snippets")
+                    .font(.headline)
+                Spacer()
+                Menu {
+                    Button("New Snippet…") {
+                        model.newSnippet()
+                    }
+                    Button("Save Clipboard as Snippet…") {
+                        model.newSnippetFromClipboard()
+                    }
+                    .disabled(model.clipboardCharacters == 0)
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Add a snippet")
+            }
+            if model.snippets.isEmpty {
+                Text("No snippets yet. Click + to save text you type often.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if model.snippets.count > visibleSnippetRows {
+                ScrollView {
+                    snippetRows
+                }
+                .frame(height: CGFloat(visibleSnippetRows) * (snippetRowHeight + 4))
+            } else {
+                snippetRows
+            }
+        }
+    }
+
+    private var snippetRows: some View {
+        VStack(spacing: 4) {
+            ForEach(model.snippets) { snippet in
+                HStack(spacing: 6) {
+                    Text(snippetDisplayName(snippet))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Button {
+                        model.editSnippet(snippet)
+                    } label: {
+                        Image(systemName: "pencil")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Edit")
+                    Button("Type") {
+                        model.typeSnippet(snippet)
+                    }
+                    .controlSize(.small)
+                    .disabled(!model.accessibilityGranted)
+                }
+                .frame(height: snippetRowHeight)
+            }
         }
     }
 
@@ -196,7 +283,17 @@ struct PanelView: View {
         Card {
             Toggle("Convert tabs to 4 spaces", isOn: $model.tabsToSpaces)
             Toggle("Press Return at the end", isOn: $model.returnAtEnd)
+            Toggle(isOn: $model.powerShellMode) {
+                OptionLabel(title: "PowerShell mode",
+                            detail: "Line breaks as Shift+Return, so a script runs once at the end")
+            }
+            .help("PowerShell adds a line on Shift+Return instead of running it, so a multi-line "
+                  + "script arrives as one block. Also stops chat boxes sending each line.")
+            Divider()
             Toggle("Clear clipboard after typing", isOn: $model.clearClipboardAfter)
+            Toggle(isOn: $model.snippetsEnabled) {
+                OptionLabel(title: "Snippets", detail: "Saved text you can type from this panel")
+            }
             Toggle("Launch at login", isOn: Binding(get: { model.launchAtLogin },
                                                     set: { model.setLaunchAtLogin($0) }))
         }

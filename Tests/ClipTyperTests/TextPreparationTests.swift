@@ -116,6 +116,32 @@ final class TextPreparationTests: XCTestCase {
         XCTAssertTrue(warnings[0].hasPrefix("Long text: about "), warnings[0])
     }
 
+    // MARK: PowerShell mode
+
+    func testPowerShellModeShiftsInnerLineBreaksOnly() {
+        XCTAssertEqual(shiftReturnFlags(Array("a\nb\n"), powerShellMode: true),
+                       [false, true, false, false])
+        XCTAssertEqual(shiftReturnFlags(Array("a\n\nb\n\n"), powerShellMode: true),
+                       [false, true, true, false, false, false])
+    }
+
+    func testWithoutPowerShellModeEveryLineBreakIsReturn() {
+        XCTAssertEqual(shiftReturnFlags(Array("a\nb\n"), powerShellMode: false),
+                       [false, false, false, false])
+    }
+
+    func testOnlyLineBreaksStayReturns() {
+        XCTAssertEqual(shiftReturnFlags(Array("\n\n"), powerShellMode: true), [false, false])
+        XCTAssertEqual(shiftReturnFlags([], powerShellMode: true), [])
+    }
+
+    func testPowerShellModeWithReturnAtEndRunsOnce() {
+        let prepared = Array(prepare("Get-Date\r\nhostname", returnAtEnd: true))
+        let flags = shiftReturnFlags(prepared, powerShellMode: true)
+        XCTAssertEqual(flags.filter { $0 }.count, 1)    // the line break between the commands
+        XCTAssertEqual(flags.last, false)                // the Return added at the end runs it
+    }
+
     // MARK: Clearing the clipboard
 
     func testClipboardIsClearedOnlyAfterACompleteRun() {

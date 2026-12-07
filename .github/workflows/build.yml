@@ -12,7 +12,7 @@ jobs:
     name: Build and test
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Show tool versions
         run: |
@@ -40,7 +40,7 @@ jobs:
           [ "$BUILT" = "$VERSION" ] || { echo "::error::App version $BUILT does not match VERSION $VERSION"; exit 1; }
           test -f "$APP/Contents/Resources/AppIcon.icns"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ClipTyper
           path: dist/*.zip
@@ -50,7 +50,7 @@ jobs:
     name: Signing setup gives a stable identity
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Create a temporary keychain
         run: |

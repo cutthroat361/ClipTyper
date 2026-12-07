@@ -12,6 +12,8 @@ final class Typer {
         var startDelay: Double
         var tabsToSpaces: Bool
         var returnAtEnd: Bool
+        /// Type line breaks as Shift+Return, except trailing ones. See `shiftReturnFlags`.
+        var powerShellMode: Bool
         /// The shortcut key that started this run, if any. Typing waits until it is released.
         var triggerKey: CGKeyCode?
     }
@@ -73,6 +75,7 @@ final class Typer {
                                    tabsToSpaces: options.tabsToSpaces,
                                    returnAtEnd: options.returnAtEnd)
         let characters = Array(prepared)
+        let shiftReturn = shiftReturnFlags(characters, powerShellMode: options.powerShellMode)
         let total = characters.count
         var typed = 0
         var skipped = 0
@@ -157,7 +160,7 @@ final class Typer {
             }
 
             if character == "\n" {
-                tapKey(CGKeyCode(kVK_Return), shift: false)
+                tapKey(CGKeyCode(kVK_Return), shift: shiftReturn[index])
                 typed += 1
                 usleep(lineMicros)   // give the remote shell a moment to take the line
             } else if character == "\t" {
