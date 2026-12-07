@@ -76,6 +76,20 @@ DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
         let screen = NSScreen.main ?? NSScreen.screens.first
         print("screen visible height: \(screen?.visibleFrame.height ?? -1)")
 
+        // Does a ScrollView capped with frame(maxHeight:) shrink to short content?
+        let short = ScrollView(.vertical) { Text("short").padding(20) }
+            .frame(width: 350).frame(maxHeight: 634)
+        let long = ScrollView(.vertical) { VStack { ForEach(0..<60) { Text("row \($0)") } } }
+            .frame(width: 350).frame(maxHeight: 634)
+        print("probe short fitting: \(NSHostingView(rootView: short).fittingSize)")
+        print("probe long fitting: \(NSHostingView(rootView: long).fittingSize)")
+        for (name, view) in [("short", AnyView(short)), ("long", AnyView(long))] {
+            let controller = NSHostingController(rootView: view)
+            controller.sizingOptions = [.preferredContentSize]
+            controller.view.layoutSubtreeIfNeeded()
+            print("probe \(name) preferredContentSize: \(controller.preferredContentSize)")
+        }
+
         let demo = Snippet(name: "Restart print spooler",
                            text: "Stop-Service spooler -Force\nRemove-Item C:\\Windows\\System32\\spool\\PRINTERS\\* -Force\nStart-Service spooler\n# готово")
         editor.open(demo, isNew: false, model: model)
