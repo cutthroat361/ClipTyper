@@ -25,6 +25,21 @@ jobs:
       - name: Build the universal app
         run: ./build.sh --zip --no-install
 
+      - name: Build with the Command Line Tools only, like a Mac without Xcode
+        run: |
+          # build.sh only needs the Command Line Tools, and that is how people build ClipTyper.
+          # Some SwiftUI features need compiler plug-ins that ship with Xcode but not with the
+          # Command Line Tools, so a build that passes with Xcode can still fail there.
+          CLT=/Library/Developer/CommandLineTools
+          if [ ! -x "$CLT/usr/bin/swiftc" ]; then
+            echo "::notice::No Command Line Tools on this runner; check skipped."
+            exit 0
+          fi
+          export DEVELOPER_DIR="$CLT"
+          swiftc --version
+          echo "SDK $(xcrun --show-sdk-version)"
+          ./build.sh --native --no-install
+
       - name: Check the app
         run: |
           VERSION="$(tr -d '[:space:]' < VERSION)"
