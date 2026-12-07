@@ -55,38 +55,39 @@ func decodeSnippets(_ data: Data?) -> [Snippet] {
 
 // MARK: - Editor
 
+/// What the editor window is working on.
+///
+/// Deliberately an ObservableObject and not @State: in recent SDKs @State is a macro whose
+/// compiler plug-in ships with Xcode but not with the Command Line Tools, and build.sh only
+/// needs the Command Line Tools.
+final class SnippetDraft: ObservableObject {
+    @Published var name: String
+    @Published var text: String
+    @Published var confirmingDelete = false
+
+    init(_ snippet: Snippet) {
+        name = snippet.name
+        text = snippet.text
+    }
+}
+
 /// The contents of the window for adding or changing a snippet.
 struct SnippetEditorView: View {
-    @State private var name: String
-    @State private var text: String
-    @State private var confirmingDelete = false
-    private let isNew: Bool
-    private let mode: TypingMode
-    private let onSave: (String, String) -> Void
-    private let onDelete: () -> Void
-    private let onCancel: () -> Void
-
-    init(snippet: Snippet, isNew: Bool, mode: TypingMode,
-         onSave: @escaping (String, String) -> Void,
-         onDelete: @escaping () -> Void,
-         onCancel: @escaping () -> Void) {
-        _name = State(initialValue: snippet.name)
-        _text = State(initialValue: snippet.text)
-        self.isNew = isNew
-        self.mode = mode
-        self.onSave = onSave
-        self.onDelete = onDelete
-        self.onCancel = onCancel
-    }
+    @ObservedObject var draft: SnippetDraft
+    let isNew: Bool
+    let mode: TypingMode
+    let onSave: (String, String) -> Void
+    let onDelete: () -> Void
+    let onCancel: () -> Void
 
     private var canSave: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Characters that Key presses mode would skip, shown while the text is being edited.
     private var untypeableNote: String? {
         guard mode == .keyCodes else { return nil }
-        let found = analyzeText(text, mode: mode, tabsToSpaces: false, returnAtEnd: false)
+        let found = analyzeText(draft.text, mode: mode, tabsToSpaces: false, returnAtEnd: false)
         guard found.untypeableCount > 0 else { return nil }
         let noun = found.untypeableCount == 1 ? "character" : "characters"
         let sample = found.untypeableSample.map { displayName(for: $0) }.joined(separator: " ")
@@ -96,10 +97,10 @@ struct SnippetEditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Name (optional)", text: $name)
+            TextField("Name (optional)", text: $draft.name)
                 .textFieldStyle(.roundedBorder)
 
-            TextEditor(text: $text)
+            TextEditor(text: $draft.text)
                 .font(.system(size: 12, design: .monospaced))
                 .scrollContentBackground(.hidden)
                 .padding(6)
@@ -123,7 +124,7 @@ struct SnippetEditorView: View {
             HStack {
                 if !isNew {
                     Button("Delete", role: .destructive) {
-                        confirmingDelete = true
+                        draft.confirmingDelete = true
                     }
                 }
                 Spacer()
@@ -133,7 +134,7 @@ struct SnippetEditorView: View {
                 .keyboardShortcut(.cancelAction)
                 // ⌘Return, not Return: Return has to add a line in the text.
                 Button("Save") {
-                    onSave(name, text)
+                    onSave(draft.name, draft.text)
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.borderedProminent)
@@ -143,7 +144,7 @@ struct SnippetEditorView: View {
         }
         .padding(16)
         .frame(minWidth: 420, minHeight: 300)
-        .confirmationDialog("Delete this snippet?", isPresented: $confirmingDelete) {
+        .confirmationDialog("Delete this snippet?", isPresented: $draft.confirmingDelete) {
             Button("Delete", role: .destructive) {
                 onDelete()
             }
@@ -167,7 +168,7 @@ final class SnippetEditorController: NSObject, NSWindowDelegate {
         }
 
         let view = SnippetEditorView(
-            snippet: snippet,
+            draft: SnippetDraft(snippet),
             isNew: isNew,
             mode: model.mode,
             onSave: { [weak self, weak model] name, text in
