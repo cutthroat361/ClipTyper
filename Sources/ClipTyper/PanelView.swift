@@ -3,9 +3,9 @@ import SwiftUI
 
 let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
 
-/// Height of one row in the Snippets card. Past five rows the list scrolls.
+/// Height of one row in the Snippets card. Past four rows the list scrolls.
 private let snippetRowHeight: CGFloat = 24
-private let visibleSnippetRows = 5
+private let visibleSnippetRows = 4
 
 /// A rounded, slightly tinted box that groups related controls in the panel.
 struct Card<Content: View>: View {
@@ -62,6 +62,22 @@ struct PanelView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
+        ScrollView(.vertical) {
+            content
+        }
+        .frame(width: 350)
+        .frame(maxHeight: maxPanelHeight)
+    }
+
+    /// The panel grows with snippets and warnings. On a small screen it scrolls instead of
+    /// running off the bottom.
+    private var maxPanelHeight: CGFloat {
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let available = (screen?.visibleFrame.height ?? 900) - 40
+        return max(420, available)
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
             if !model.accessibilityGranted {
@@ -77,7 +93,6 @@ struct PanelView: View {
             footer
         }
         .padding(14)
-        .frame(width: 350)
     }
 
     private var header: some View {
@@ -284,16 +299,14 @@ struct PanelView: View {
             Toggle("Convert tabs to 4 spaces", isOn: $model.tabsToSpaces)
             Toggle("Press Return at the end", isOn: $model.returnAtEnd)
             Toggle(isOn: $model.powerShellMode) {
-                OptionLabel(title: "PowerShell mode",
-                            detail: "Line breaks as Shift+Return, so a script runs once at the end")
+                OptionLabel(title: "PowerShell mode", detail: "Line breaks typed as Shift+Return")
             }
             .help("PowerShell adds a line on Shift+Return instead of running it, so a multi-line "
                   + "script arrives as one block. Also stops chat boxes sending each line.")
             Divider()
             Toggle("Clear clipboard after typing", isOn: $model.clearClipboardAfter)
-            Toggle(isOn: $model.snippetsEnabled) {
-                OptionLabel(title: "Snippets", detail: "Saved text you can type from this panel")
-            }
+            Toggle("Snippets", isOn: $model.snippetsEnabled)
+                .help("Shows a Snippets card: saved text you can type from this panel.")
             Toggle("Launch at login", isOn: Binding(get: { model.launchAtLogin },
                                                     set: { model.setLaunchAtLogin($0) }))
         }

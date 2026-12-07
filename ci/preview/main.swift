@@ -68,6 +68,13 @@ DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
         renderPanel(model, "panel-off")
         model.snippetsEnabled = true
         model.snippets = saved
+        for n in 4...7 {
+            model.saveSnippet(Snippet(name: "Extra snippet \(n)", text: "echo \(n)"))
+        }
+        renderPanel(model, "panel-many")
+        model.snippets = saved
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        print("screen visible height: \(screen?.visibleFrame.height ?? -1)")
 
         let demo = Snippet(name: "Restart print spooler",
                            text: "Stop-Service spooler -Force\nRemove-Item C:\\Windows\\System32\\spool\\PRINTERS\\* -Force\nStart-Service spooler\n# готово")
