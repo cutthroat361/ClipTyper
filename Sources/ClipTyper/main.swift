@@ -14,7 +14,8 @@
 //   HotKeyCenter.swift     global shortcuts
 //   Shortcut.swift         shortcut model and its display name
 //   KeyMap.swift           which physical key produces which character
-//   TextPreparation.swift  clean-up of the text, pre-typing checks and estimates
+//   TextPreparation.swift  clean-up of the text, line breaks, pre-typing checks and estimates
+//   Snippets.swift         saved snippets and the window to edit them
 //
 // Build: ./build.sh   (needs Xcode Command Line Tools). See README.md.
 

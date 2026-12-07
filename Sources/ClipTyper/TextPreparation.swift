@@ -39,6 +39,25 @@ func canType(_ character: Character, mode: TypingMode) -> Bool {
     return usKeyMap[character] != nil
 }
 
+// MARK: - Line breaks
+
+/// For each character of prepared text: true if it is a line break to type as Shift+Return.
+///
+/// PowerShell mode types line breaks as Shift+Return, which in a PowerShell console adds a
+/// line without running anything, so a multi-line script arrives as one block. Line breaks at
+/// the very end stay plain Returns, because they are what runs the script (for example the
+/// one added by "Press Return at the end").
+func shiftReturnFlags(_ characters: [Character], powerShellMode: Bool) -> [Bool] {
+    var flags = [Bool](repeating: false, count: characters.count)
+    guard powerShellMode, let lastContent = characters.lastIndex(where: { $0 != "\n" }) else {
+        return flags
+    }
+    for index in 0..<lastContent where characters[index] == "\n" {
+        flags[index] = true
+    }
+    return flags
+}
+
 // MARK: - Checking the text before typing
 
 /// What the clipboard text looks like once prepared: its size and anything that cannot be typed.

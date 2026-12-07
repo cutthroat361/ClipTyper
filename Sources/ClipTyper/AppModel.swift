@@ -2,7 +2,7 @@ import Cocoa
 import Carbon.HIToolbox
 import ServiceManagement
 
-/// The app's state and behaviour: saved settings, the global shortcut, and the whole
+/// The app's state and behaviour: saved settings, the global shortcut, snippets, and the whole
 /// "type the clipboard" flow. The panel reads and changes it; the app delegate listens to it
 /// to update the menu-bar icon and the on-screen HUD.
 final class AppModel: ObservableObject {
@@ -35,6 +35,10 @@ final class AppModel: ObservableObject {
     private var confirmTimeout: DispatchWorkItem?
     /// Clipboard version being typed, so "clear after typing" never wipes something newer.
     private var typingChangeCount = 0
+    /// Whether the current run types the clipboard (and not a snippet).
+    private var typingFromClipboard = true
+    /// The snippet's name while one is being typed, for the status line.
+    private var typingLabel: String?
     private var hudHide: DispatchWorkItem?
 
     /// Called when the menu-bar icon should be redrawn.
@@ -43,6 +47,8 @@ final class AppModel: ObservableObject {
     var closePanel: (() -> Bool)?
     /// Called when the on-screen HUD should change; nil means hide it.
     var onHUDChange: ((HUDContent?) -> Void)?
+    /// Opens the snippet editor window with this snippet; the flag says whether it is new.
+    var onEditSnippet: ((Snippet, Bool) -> Void)?
 
     private var hud: HUDContent? {
         didSet { onHUDChange?(hud) }
@@ -95,6 +101,17 @@ final class AppModel: ObservableObject {
     @Published var clearClipboardAfter: Bool {
         didSet { defaults.set(clearClipboardAfter, forKey: "clearClipboardAfter") }
     }
+    /// Line breaks typed as Shift+Return. See `shiftReturnFlags`.
+    @Published var powerShellMode: Bool {
+        didSet { defaults.set(powerShellMode, forKey: "powerShellMode") }
+    }
+    /// Shows the Snippets card in the panel. Turning it off keeps the snippets.
+    @Published var snippetsEnabled: Bool {
+        didSet { defaults.set(snippetsEnabled, forKey: "snippetsEnabled") }
+    }
+    @Published var snippets: [Snippet] {
+        didSet { defaults.set(encodeSnippets(snippets), forKey: "snippets") }
+    }
     @Published var launchAtLogin: Bool
 
     // MARK: Live state
@@ -127,6 +144,8 @@ final class AppModel: ObservableObject {
             "tabsToSpaces": true,
             "returnAtEnd": false,
             "clearClipboardAfter": false,
+            "powerShellMode": false,
+            "snippetsEnabled": false,
         ])
         enabled = stored.bool(forKey: "enabled")
         shortcut = Shortcut(keyCode: UInt32(stored.integer(forKey: "hotKeyCode")),
@@ -137,6 +156,9 @@ final class AppModel: ObservableObject {
         tabsToSpaces = stored.bool(forKey: "tabsToSpaces")
         returnAtEnd = stored.bool(forKey: "returnAtEnd")
         clearClipboardAfter = stored.bool(forKey: "clearClipboardAfter")
+        powerShellMode = stored.bool(forKey: "powerShellMode")
+        snippetsEnabled = stored.bool(forKey: "snippetsEnabled")
+        snippets = decodeSnippets(stored.data(forKey: "snippets"))
         launchAtLogin = SMAppService.mainApp.status == .enabled
 
         applyHotKey()
@@ -215,13 +237,19 @@ final class AppModel: ObservableObject {
         typer.cancel()
     }
 
-    private func begin(fromHotKey: Bool) {
-        guard AXIsProcessTrusted() else {
-            accessibilityGranted = false
-            statusText = "Needs Accessibility permission"
-            promptForAccessibility()
-            return
+    /// True if ClipTyper may press keys; otherwise says so and asks for the permission.
+    private func checkAccessibility() -> Bool {
+        if AXIsProcessTrusted() {
+            return true
         }
+        accessibilityGranted = false
+        statusText = "Needs Accessibility permission"
+        promptForAccessibility()
+        return false
+    }
+
+    private func begin(fromHotKey: Bool) {
+        guard checkAccessibility() else { return }
         let pasteboard = NSPasteboard.general
         let changeCount = pasteboard.changeCount
         guard let text = pasteboard.string(forType: .string), !text.isEmpty else {
@@ -245,7 +273,8 @@ final class AppModel: ObservableObject {
         startTyping(text: text, changeCount: changeCount, fromHotKey: fromHotKey)
     }
 
-    private func startTyping(text: String, changeCount: Int, fromHotKey: Bool) {
+    private func startTyping(text: String, changeCount: Int, fromHotKey: Bool,
+                             fromClipboard: Bool = true, label: String? = nil) {
         // If the panel is open it has keyboard focus; close it and give focus back first,
         // then leave a moment for the previous window to become active again.
         let panelWasOpen = closePanel?() ?? false
@@ -260,11 +289,14 @@ final class AppModel: ObservableObject {
             startDelay: startDelay,
             tabsToSpaces: tabsToSpaces,
             returnAtEnd: returnAtEnd,
+            powerShellMode: powerShellMode,
             triggerKey: fromHotKey ? CGKeyCode(shortcut.keyCode) : nil
         )
 
         phase = .typing
         typingChangeCount = changeCount
+        typingFromClipboard = fromClipboard
+        typingLabel = label
         setEscapeHotKey(true)
         isTyping = true
         progress = 0
@@ -287,17 +319,15 @@ final class AppModel: ObservableObject {
         phase = .idle
         setEscapeHotKey(false)
 
-        var text: String
-        if result.cancelled {
-            text = "Stopped after \(result.typed) of \(result.total) characters"
-        } else {
-            text = "Typed \(result.typed) characters"
-        }
+        var text = result.cancelled
+            ? "stopped after \(result.typed) of \(result.total) characters"
+            : "typed \(result.typed) characters"
         if result.skipped > 0 {
             text += ", skipped \(result.skipped) not on a US keyboard"
             NSSound.beep()
         }
-        if clearClipboardAfter && !result.cancelled {
+        // A snippet never came from the clipboard, so it never clears it.
+        if clearClipboardAfter && typingFromClipboard && !result.cancelled {
             let unchanged = NSPasteboard.general.changeCount == typingChangeCount
             if shouldClearClipboard(skipped: result.skipped, clipboardUnchanged: unchanged) {
                 NSPasteboard.general.clearContents()
@@ -307,7 +337,11 @@ final class AppModel: ObservableObject {
                 text += ", clipboard kept"
             }
         }
-        statusText = text
+        if let label = typingLabel {
+            statusText = "\(label): \(text)"
+        } else {
+            statusText = text.prefix(1).uppercased() + text.dropFirst()
+        }
         isTyping = false
         progress = 0
         onAppearanceChange?()
@@ -320,6 +354,49 @@ final class AppModel: ObservableObject {
             flashHUD(.message("Done"), seconds: 0.9)
         }
         refresh()
+    }
+
+    // MARK: Snippets
+
+    func newSnippet() {
+        onEditSnippet?(Snippet(), true)
+    }
+
+    func newSnippetFromClipboard() {
+        let text = NSPasteboard.general.string(forType: .string) ?? ""
+        onEditSnippet?(Snippet(text: text), true)
+    }
+
+    func editSnippet(_ snippet: Snippet) {
+        onEditSnippet?(snippet, false)
+    }
+
+    func saveSnippet(_ snippet: Snippet) {
+        snippets = upserting(snippet, into: snippets)
+    }
+
+    func deleteSnippet(id: UUID) {
+        snippets.removeAll { $0.id == id }
+    }
+
+    /// "Type" next to a snippet in the panel. Like Type Clipboard, it starts right away.
+    func typeSnippet(_ snippet: Snippet) {
+        switch phase {
+        case .typing:
+            typer.cancel()
+            return
+        case .confirming:
+            cancelConfirmation()
+        case .idle:
+            break
+        }
+        guard checkAccessibility() else { return }
+        guard !snippet.text.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        startTyping(text: snippet.text, changeCount: NSPasteboard.general.changeCount,
+                    fromHotKey: false, fromClipboard: false, label: snippetDisplayName(snippet))
     }
 
     // MARK: Warnings before typing
