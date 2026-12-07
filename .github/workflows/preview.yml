@@ -1,0 +1,25 @@
+name: Preview
+on:
+  push:
+    branches: ["v1.2"]
+jobs:
+  preview:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the harness
+        run: |
+          FILES=$(ls Sources/ClipTyper/*.swift | grep -v '/main.swift')
+          swiftc -swift-version 5 -module-name ClipTyper -o preview $FILES ci/preview/main.swift
+      - name: Run it
+        run: |
+          mkdir shots
+          ./preview "$PWD/shots" &
+          PID=$!
+          ( sleep 60; kill $PID 2>/dev/null ) &
+          wait $PID || true
+          sips -c 470 620 shots/editor.png --out shots/editor-crop.png >/dev/null 2>&1 || true
+          ls -la shots
+      - name: Print pictures
+        run: |
+          for f in shots/panel-*.png shots/editor-crop.png; do echo "BEGIN $f"; base64 -i "$f"; echo "END $f"; done
