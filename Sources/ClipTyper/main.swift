@@ -7,15 +7,16 @@
 // Where things live:
 //   main.swift             entry point (this file)
 //   AppDelegate.swift      menu-bar icon and the panel that opens from it
-//   AppModel.swift         settings, the shortcut, and the "type the clipboard" flow
+//   AppModel.swift         settings, the shortcuts, and the "type the clipboard" flow
 //   PanelView.swift        the panel's SwiftUI layout
 //   HUD.swift              the small on-screen progress bar
 //   Typer.swift            posts the actual key events
+//   FocusGuard.swift       stops typing when another app comes to the front
 //   HotKeyCenter.swift     global shortcuts
 //   Shortcut.swift         shortcut model and its display name
 //   KeyMap.swift           which physical key produces which character
 //   TextPreparation.swift  clean-up of the text, line breaks, pre-typing checks and estimates
-//   Snippets.swift         saved snippets and the window to edit them
+//   Snippets.swift         saved snippets, their shortcuts and backup file, and the editor
 //
 // Build: ./build.sh   (needs Xcode Command Line Tools). See README.md.
 

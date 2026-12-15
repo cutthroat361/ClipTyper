@@ -1,8 +1,9 @@
 import Cocoa
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// Owns the menu-bar icon, the panel that opens from it, the on-screen HUD and the snippet
-/// editor window.
+/// Owns the menu-bar icon, the panel that opens from it, the on-screen HUD, the snippet
+/// editor window and the snippet import/export dialogs.
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private let model = AppModel()
@@ -51,9 +52,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.snippetEditor.open(snippet, isNew: isNew, model: self.model)
         }
         snippetEditor.onClose = { [weak self] in
-            if let app = self?.previousApp, !app.isTerminated {
-                app.activate(options: [])
-            }
+            self?.returnFocus()
+        }
+        model.onExportSnippets = { [weak self] in
+            self?.exportSnippets()
+        }
+        model.onImportSnippets = { [weak self] in
+            self?.importSnippets()
         }
         installEditMenu()
         updateIcon()
@@ -103,11 +108,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    private func closePopover(returnFocus: Bool) {
+    private func closePopover(returnFocus shouldReturnFocus: Bool) {
         popover.close()
-        if returnFocus, let app = previousApp, !app.isTerminated {
+        if shouldReturnFocus {
+            returnFocus()
+        }
+    }
+
+    private func returnFocus() {
+        if let app = previousApp, !app.isTerminated {
             app.activate(options: [])
         }
+    }
+
+    // MARK: Snippet backup
+
+    private func exportSnippets() {
+        if popover.isShown {
+            popover.close()
+        }
+        let panel = NSSavePanel()
+        panel.title = "Export Snippets"
+        panel.message = "The file is plain text: anyone who opens it can read the snippets."
+        panel.nameFieldStringValue = "ClipTyper Snippets.json"
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            if let problem = model.exportSnippets(to: url) {
+                showAlert("Could not export snippets", problem, style: .warning)
+            }
+        }
+        returnFocus()
+    }
+
+    private func importSnippets() {
+        if popover.isShown {
+            popover.close()
+        }
+        let panel = NSOpenPanel()
+        panel.title = "Import Snippets"
+        panel.message = "Choose a file made with Export Snippets. Snippets already here are kept."
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            let result = model.importSnippets(from: url)
+            if result.ok {
+                showAlert("Snippets imported", result.message, style: .informational)
+            } else {
+                showAlert("Could not import snippets", result.message, style: .warning)
+            }
+        }
+        returnFocus()
+    }
+
+    private func showAlert(_ title: String, _ message: String, style: NSAlert.Style) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = style
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     func popoverDidClose(_ notification: Notification) {

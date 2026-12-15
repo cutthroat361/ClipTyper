@@ -47,8 +47,11 @@ final class Typer {
     }
 
     /// Starts typing. Does nothing if a run is already in progress.
-    /// `progress` and `completion` are always called on the main thread.
+    /// `onBegin` is called once the start delay is over and the shortcut keys are released,
+    /// just before the first key is pressed. `onBegin`, `progress` and `completion` are always
+    /// called on the main thread.
     func start(text: String, options: Options,
+               onBegin: @escaping () -> Void,
                progress: @escaping (Int, Int) -> Void,
                completion: @escaping (Result) -> Void) {
         lock.lock()
@@ -61,7 +64,7 @@ final class Typer {
         lock.unlock()
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = self.run(text: text, options: options, progress: progress)
+            let result = self.run(text: text, options: options, onBegin: onBegin, progress: progress)
             self.lock.lock()
             self.running = false
             self.lock.unlock()
@@ -70,6 +73,7 @@ final class Typer {
     }
 
     private func run(text: String, options: Options,
+                     onBegin: @escaping () -> Void,
                      progress: @escaping (Int, Int) -> Void) -> Result {
         let prepared = prepareText(text, mode: options.mode,
                                    tabsToSpaces: options.tabsToSpaces,
@@ -91,6 +95,8 @@ final class Typer {
         // The shortcut keys are still physically down right after the trigger. Typing now would
         // turn every character into Ctrl+char / Fn+char in the remote session, so wait for release.
         waitForRelease(of: options.triggerKey)
+        if isCancelled { return Result(typed: 0, skipped: 0, total: total, cancelled: true) }
+        DispatchQueue.main.async { onBegin() }
 
         let source = CGEventSource(stateID: .hidSystemState)
         let delay = max(options.delayMs, 0)

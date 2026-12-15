@@ -178,6 +178,21 @@ struct PanelView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Add a snippet")
+                Menu {
+                    Button("Import Snippets…") {
+                        model.requestImportSnippets()
+                    }
+                    Button("Export Snippets…") {
+                        model.requestExportSnippets()
+                    }
+                    .disabled(model.snippets.isEmpty)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Import or export snippets")
             }
             if model.snippets.isEmpty {
                 Text("No snippets yet. Click + to save text you type often.")
@@ -203,6 +218,12 @@ struct PanelView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 4)
+                    if let keys = model.snippetShortcutLabels[snippet.id] {
+                        Text(keys)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .help("Types this snippet from any app")
+                    }
                     Button {
                         model.editSnippet(snippet)
                     } label: {
@@ -217,6 +238,21 @@ struct PanelView: View {
                     .disabled(!model.accessibilityGranted)
                 }
                 .frame(height: snippetRowHeight)
+                .contentShape(Rectangle())
+                .contextMenu {
+                    Button("Move Up") {
+                        model.moveSnippet(id: snippet.id, by: -1)
+                    }
+                    .disabled(model.snippets.first?.id == snippet.id)
+                    Button("Move Down") {
+                        model.moveSnippet(id: snippet.id, by: 1)
+                    }
+                    .disabled(model.snippets.last?.id == snippet.id)
+                    Divider()
+                    Button("Edit…") {
+                        model.editSnippet(snippet)
+                    }
+                }
             }
         }
     }
@@ -306,7 +342,8 @@ struct PanelView: View {
             Divider()
             Toggle("Clear clipboard after typing", isOn: $model.clearClipboardAfter)
             Toggle("Snippets", isOn: $model.snippetsEnabled)
-                .help("Shows a Snippets card: saved text you can type from this panel.")
+                .help("Shows a Snippets card: saved text you can type from this panel. "
+                      + "⌃⌥1 to ⌃⌥9 type the first nine from any app; right-click one to reorder.")
             Toggle("Launch at login", isOn: Binding(get: { model.launchAtLogin },
                                                     set: { model.setLaunchAtLogin($0) }))
         }

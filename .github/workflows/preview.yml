@@ -1,0 +1,18 @@
+name: Preview (temporary)
+
+on:
+  push:
+    branches: ["v1.3"]
+
+jobs:
+  preview:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the check program
+        run: |
+          mkdir -p out
+          SRC=$(ls Sources/ClipTyper/*.swift | grep -v '/main.swift$')
+          swiftc -swift-version 5 -module-name ClipTyper -o out/preview $SRC ci/preview/main.swift
+      - name: Run the checks
+        run: out/preview

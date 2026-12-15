@@ -2,9 +2,9 @@ import Cocoa
 import Carbon.HIToolbox
 import ServiceManagement
 
-/// The app's state and behaviour: saved settings, the global shortcut, snippets, and the whole
+/// The app's state and behaviour: saved settings, the global shortcuts, snippets, and the whole
 /// "type the clipboard" flow. The panel reads and changes it; the app delegate listens to it
-/// to update the menu-bar icon and the on-screen HUD.
+/// to update the menu-bar icon and the on-screen HUD, and to show windows and file dialogs.
 final class AppModel: ObservableObject {
     /// What the app is doing right now.
     private enum Phase {
@@ -17,6 +17,24 @@ final class AppModel: ObservableObject {
     private enum HotKeyID {
         static let main: UInt32 = 1
         static let escape: UInt32 = 2
+        /// ⌃⌥1 to ⌃⌥9 use 101 to 109.
+        static let firstSnippet: UInt32 = 101
+    }
+
+    /// One thing to type, and where it came from.
+    private struct TypingRequest {
+        var text: String
+        /// Clipboard version when it was asked for, so "clear after typing" never wipes
+        /// something copied since.
+        var changeCount: Int
+        /// True for the clipboard, false for a snippet. A snippet never clears the clipboard.
+        var fromClipboard: Bool
+        /// The snippet's name for the status line; nil for the clipboard.
+        var label: String?
+        /// The global shortcut that asked for it; nil for a button in the panel.
+        var trigger: UInt32?
+        /// That shortcut's keys: typing waits for them to be released, and warnings name them.
+        var triggerShortcut: Shortcut?
     }
 
     private let defaults = UserDefaults.standard
@@ -29,16 +47,15 @@ final class AppModel: ObservableObject {
     private var analysisKey = ""
     private var analysis = TextAnalysis()
 
-    // Text held while a warning waits for confirmation, and the clipboard version it came from.
-    private var pendingText: String?
-    private var pendingChangeCount = 0
+    /// What a warning on screen is waiting to type, until its shortcut is pressed again.
+    private var pending: TypingRequest?
     private var confirmTimeout: DispatchWorkItem?
-    /// Clipboard version being typed, so "clear after typing" never wipes something newer.
-    private var typingChangeCount = 0
-    /// Whether the current run types the clipboard (and not a snippet).
-    private var typingFromClipboard = true
-    /// The snippet's name while one is being typed, for the status line.
-    private var typingLabel: String?
+    /// What is being typed right now.
+    private var current: TypingRequest?
+    /// Stops typing when another app comes to the front.
+    private let focusGuard = FocusGuard()
+    /// The app that came to the front and stopped the current run, if that is what happened.
+    private var focusLostTo: String?
     private var hudHide: DispatchWorkItem?
 
     /// Called when the menu-bar icon should be redrawn.
@@ -49,6 +66,10 @@ final class AppModel: ObservableObject {
     var onHUDChange: ((HUDContent?) -> Void)?
     /// Opens the snippet editor window with this snippet; the flag says whether it is new.
     var onEditSnippet: ((Snippet, Bool) -> Void)?
+    /// Asks where to save a snippet backup, then calls `exportSnippets(to:)`.
+    var onExportSnippets: (() -> Void)?
+    /// Asks for a snippet backup file, then calls `importSnippets(from:)`.
+    var onImportSnippets: (() -> Void)?
 
     private var hud: HUDContent? {
         didSet { onHUDChange?(hud) }
@@ -60,7 +81,7 @@ final class AppModel: ObservableObject {
         didSet {
             defaults.set(enabled, forKey: "enabled")
             if !enabled { cancelConfirmation() }
-            applyHotKey()
+            applyHotKeys()
             onAppearanceChange?()
         }
     }
@@ -68,7 +89,7 @@ final class AppModel: ObservableObject {
         didSet {
             defaults.set(Int(shortcut.keyCode), forKey: "hotKeyCode")
             defaults.set(Int(shortcut.modifiers), forKey: "hotKeyModifiers")
-            applyHotKey()
+            applyHotKeys()
         }
     }
     @Published var mode: TypingMode {
@@ -107,10 +128,17 @@ final class AppModel: ObservableObject {
     }
     /// Shows the Snippets card in the panel. Turning it off keeps the snippets.
     @Published var snippetsEnabled: Bool {
-        didSet { defaults.set(snippetsEnabled, forKey: "snippetsEnabled") }
+        didSet {
+            defaults.set(snippetsEnabled, forKey: "snippetsEnabled")
+            applyHotKeys()
+        }
     }
+    /// In panel order; the first nine get ⌃⌥1 to ⌃⌥9.
     @Published var snippets: [Snippet] {
-        didSet { defaults.set(encodeSnippets(snippets), forKey: "snippets") }
+        didSet {
+            defaults.set(encodeSnippets(snippets), forKey: "snippets")
+            applyHotKeys()
+        }
     }
     @Published var launchAtLogin: Bool
 
@@ -127,6 +155,8 @@ final class AppModel: ObservableObject {
     @Published var isRecording = false
     @Published var recordHint = ""
     @Published var hotKeyRegistered = true
+    /// The shortcut shown next to each snippet that has one (⌃⌥1 to ⌃⌥9), by snippet id.
+    @Published var snippetShortcutLabels: [UUID: String] = [:]
     @Published var accessibilityGranted = false
     @Published var clipboardCharacters = 0
     @Published var clipboardLines = 0
@@ -161,19 +191,41 @@ final class AppModel: ObservableObject {
         snippets = decodeSnippets(stored.data(forKey: "snippets"))
         launchAtLogin = SMAppService.mainApp.status == .enabled
 
-        applyHotKey()
+        applyHotKeys()
         refresh()
     }
 
     // MARK: Hot keys
 
-    private func applyHotKey() {
-        if enabled && !isRecording {
+    /// Registers the main shortcut, and ⌃⌥1 to ⌃⌥9 for the first nine snippets when snippets
+    /// are on. Called whenever anything they depend on changes. The "Shortcut on" switch covers
+    /// all of them; while a new shortcut is being recorded none is active.
+    private func applyHotKeys() {
+        let active = enabled && !isRecording
+        if active {
             hotKeyRegistered = hotKeys.register(id: HotKeyID.main, shortcut: shortcut) { [weak self] in
-                self?.shortcutPressed()
+                self?.hotKeyPressed(HotKeyID.main)
             }
         } else {
             hotKeys.unregister(id: HotKeyID.main)
+        }
+
+        var labels: [UUID: String] = [:]
+        for index in 0..<snippetShortcutKeys.count {
+            let id = HotKeyID.firstSnippet + UInt32(index)
+            hotKeys.unregister(id: id)
+            // The main shortcut wins if it was set to one of these combinations.
+            guard active, snippetsEnabled, index < snippets.count,
+                  let combo = snippetShortcut(at: index), combo != shortcut else { continue }
+            let registered = hotKeys.register(id: id, shortcut: combo) { [weak self] in
+                self?.hotKeyPressed(id)
+            }
+            if registered {
+                labels[snippets[index].id] = shortcutLabel(combo)
+            }
+        }
+        if labels != snippetShortcutLabels {
+            snippetShortcutLabels = labels
         }
     }
 
@@ -190,20 +242,23 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func shortcutPressed() {
+    /// The main shortcut or a snippet shortcut. While typing, any of them stops it.
+    private func hotKeyPressed(_ trigger: UInt32) {
         switch phase {
         case .typing:
             typer.cancel()
         case .confirming:
-            // Second press: the warning was seen, go ahead.
-            let text = pendingText
-            let changeCount = pendingChangeCount
-            endConfirmation()
-            if let text = text {
-                startTyping(text: text, changeCount: changeCount, fromHotKey: true)
+            if let request = pending, request.trigger == trigger {
+                // Second press of the same shortcut: the warning was seen, go ahead.
+                endConfirmation()
+                startTyping(request)
+            } else {
+                // A different shortcut: drop the waiting one and start over with this one.
+                cancelConfirmation()
+                begin(trigger: trigger)
             }
         case .idle:
-            begin(fromHotKey: true)
+            begin(trigger: trigger)
         }
     }
 
@@ -225,12 +280,16 @@ final class AppModel: ObservableObject {
         switch phase {
         case .typing:
             typer.cancel()
+            return
         case .confirming:
             cancelConfirmation()
-            begin(fromHotKey: false)
         case .idle:
-            begin(fromHotKey: false)
+            break
         }
+        guard checkAccessibility(), let request = clipboardRequest(trigger: nil, triggerShortcut: nil) else {
+            return
+        }
+        startTyping(request)
     }
 
     func stopTyping() {
@@ -248,33 +307,57 @@ final class AppModel: ObservableObject {
         return false
     }
 
-    private func begin(fromHotKey: Bool) {
-        guard checkAccessibility() else { return }
+    /// A global shortcut was pressed while idle: check the text, then type it or show warnings.
+    private func begin(trigger: UInt32) {
+        guard checkAccessibility(), let request = request(for: trigger) else { return }
+        let found = analyzeText(request.text, mode: mode, tabsToSpaces: tabsToSpaces, returnAtEnd: returnAtEnd)
+        let warnings = typingWarnings(analysis: found, mode: mode,
+                                      capsLockOn: capsLockIsOn(), delayMs: Int(delayMs))
+        if warnings.isEmpty {
+            startTyping(request)
+        } else {
+            askToConfirm(request, warnings: warnings)
+        }
+    }
+
+    /// What a global shortcut asks to type: the clipboard for the main one, a snippet for ⌃⌥1-9.
+    private func request(for trigger: UInt32) -> TypingRequest? {
+        if trigger == HotKeyID.main {
+            return clipboardRequest(trigger: trigger, triggerShortcut: shortcut)
+        }
+        guard trigger >= HotKeyID.firstSnippet else { return nil }
+        let index = Int(trigger - HotKeyID.firstSnippet)
+        guard index < snippets.count, let combo = snippetShortcut(at: index) else { return nil }
+        return snippetRequest(snippets[index], trigger: trigger, triggerShortcut: combo)
+    }
+
+    /// The clipboard as something to type, or nil (with a beep and a note) if it has no text.
+    private func clipboardRequest(trigger: UInt32?, triggerShortcut: Shortcut?) -> TypingRequest? {
         let pasteboard = NSPasteboard.general
         let changeCount = pasteboard.changeCount
         guard let text = pasteboard.string(forType: .string), !text.isEmpty else {
             statusText = "Clipboard has no text"
-            if fromHotKey {
+            if trigger != nil {
                 flashHUD(.message("Clipboard has no text"), seconds: 1.6)
             }
             NSSound.beep()
-            return
+            return nil
         }
-
-        if fromHotKey {
-            let found = analyzeText(text, mode: mode, tabsToSpaces: tabsToSpaces, returnAtEnd: returnAtEnd)
-            let warnings = typingWarnings(analysis: found, mode: mode,
-                                          capsLockOn: capsLockIsOn(), delayMs: Int(delayMs))
-            if !warnings.isEmpty {
-                askToConfirm(text: text, changeCount: changeCount, warnings: warnings)
-                return
-            }
-        }
-        startTyping(text: text, changeCount: changeCount, fromHotKey: fromHotKey)
+        return TypingRequest(text: text, changeCount: changeCount, fromClipboard: true,
+                             label: nil, trigger: trigger, triggerShortcut: triggerShortcut)
     }
 
-    private func startTyping(text: String, changeCount: Int, fromHotKey: Bool,
-                             fromClipboard: Bool = true, label: String? = nil) {
+    private func snippetRequest(_ snippet: Snippet, trigger: UInt32?, triggerShortcut: Shortcut?) -> TypingRequest? {
+        guard !snippet.text.isEmpty else {
+            NSSound.beep()
+            return nil
+        }
+        return TypingRequest(text: snippet.text, changeCount: NSPasteboard.general.changeCount,
+                             fromClipboard: false, label: snippetDisplayName(snippet),
+                             trigger: trigger, triggerShortcut: triggerShortcut)
+    }
+
+    private func startTyping(_ request: TypingRequest) {
         // If the panel is open it has keyboard focus; close it and give focus back first,
         // then leave a moment for the previous window to become active again.
         let panelWasOpen = closePanel?() ?? false
@@ -290,13 +373,12 @@ final class AppModel: ObservableObject {
             tabsToSpaces: tabsToSpaces,
             returnAtEnd: returnAtEnd,
             powerShellMode: powerShellMode,
-            triggerKey: fromHotKey ? CGKeyCode(shortcut.keyCode) : nil
+            triggerKey: request.triggerShortcut.map { CGKeyCode($0.keyCode) }
         )
 
         phase = .typing
-        typingChangeCount = changeCount
-        typingFromClipboard = fromClipboard
-        typingLabel = label
+        current = request
+        focusLostTo = nil
         setEscapeHotKey(true)
         isTyping = true
         progress = 0
@@ -305,7 +387,9 @@ final class AppModel: ObservableObject {
         hud = .progress(0)
         onAppearanceChange?()
 
-        typer.start(text: text, options: options, progress: { [weak self] done, total in
+        typer.start(text: request.text, options: options, onBegin: { [weak self] in
+            self?.watchFocus()
+        }, progress: { [weak self] done, total in
             guard let self = self, self.phase == .typing else { return }
             self.progress = Double(done) / Double(max(total, 1))
             self.hud = .progress(self.progress)
@@ -315,20 +399,38 @@ final class AppModel: ObservableObject {
         })
     }
 
+    /// The first key is about to be pressed: whatever app is in front now is the one being typed
+    /// into. If another app takes over, stop, so the rest does not land in the wrong place.
+    private func watchFocus() {
+        guard phase == .typing else { return }
+        focusGuard.start { [weak self] app in
+            guard let self = self, self.phase == .typing, self.focusLostTo == nil else { return }
+            self.focusLostTo = app.localizedName ?? "Another app"
+            self.typer.cancel()
+        }
+    }
+
     private func finished(_ result: Typer.Result) {
+        focusGuard.stop()
+        let request = current
+        current = nil
         phase = .idle
         setEscapeHotKey(false)
 
         var text = result.cancelled
             ? "stopped after \(result.typed) of \(result.total) characters"
             : "typed \(result.typed) characters"
+        let stoppedBy = result.cancelled ? focusLostTo : nil
+        if let app = stoppedBy {
+            text += " because \(app) came to the front"
+        }
         if result.skipped > 0 {
             text += ", skipped \(result.skipped) not on a US keyboard"
             NSSound.beep()
         }
         // A snippet never came from the clipboard, so it never clears it.
-        if clearClipboardAfter && typingFromClipboard && !result.cancelled {
-            let unchanged = NSPasteboard.general.changeCount == typingChangeCount
+        if clearClipboardAfter && (request?.fromClipboard ?? false) && !result.cancelled {
+            let unchanged = NSPasteboard.general.changeCount == request?.changeCount
             if shouldClearClipboard(skipped: result.skipped, clipboardUnchanged: unchanged) {
                 NSPasteboard.general.clearContents()
                 text += ", clipboard cleared"
@@ -337,7 +439,7 @@ final class AppModel: ObservableObject {
                 text += ", clipboard kept"
             }
         }
-        if let label = typingLabel {
+        if let label = request?.label {
             statusText = "\(label): \(text)"
         } else {
             statusText = text.prefix(1).uppercased() + text.dropFirst()
@@ -346,7 +448,9 @@ final class AppModel: ObservableObject {
         progress = 0
         onAppearanceChange?()
 
-        if result.cancelled {
+        if let app = stoppedBy {
+            flashHUD(.message("Stopped: \(app) came to the front"), seconds: 2.5)
+        } else if result.cancelled {
             flashHUD(.message("Stopped"), seconds: 0.9)
         } else if result.skipped > 0 {
             flashHUD(.message("Done · \(result.skipped) skipped"), seconds: 2.5)
@@ -379,6 +483,11 @@ final class AppModel: ObservableObject {
         snippets.removeAll { $0.id == id }
     }
 
+    /// Moves a snippet up (-1) or down (+1). The order decides which one gets ⌃⌥1 to ⌃⌥9.
+    func moveSnippet(id: UUID, by offset: Int) {
+        snippets = movingSnippet(id: id, by: offset, in: snippets)
+    }
+
     /// "Type" next to a snippet in the panel. Like Type Clipboard, it starts right away.
     func typeSnippet(_ snippet: Snippet) {
         switch phase {
@@ -390,28 +499,68 @@ final class AppModel: ObservableObject {
         case .idle:
             break
         }
-        guard checkAccessibility() else { return }
-        guard !snippet.text.isEmpty else {
-            NSSound.beep()
+        guard checkAccessibility(), let request = snippetRequest(snippet, trigger: nil, triggerShortcut: nil) else {
             return
         }
-        startTyping(text: snippet.text, changeCount: NSPasteboard.general.changeCount,
-                    fromHotKey: false, fromClipboard: false, label: snippetDisplayName(snippet))
+        startTyping(request)
+    }
+
+    // MARK: Snippet backup
+
+    func requestExportSnippets() {
+        onExportSnippets?()
+    }
+
+    func requestImportSnippets() {
+        onImportSnippets?()
+    }
+
+    /// Writes all snippets to a backup file. Returns an error message, or nil when it worked.
+    func exportSnippets(to url: URL) -> String? {
+        guard let data = encodeSnippetBackup(snippets) else {
+            return "The snippets could not be prepared for saving."
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            return error.localizedDescription
+        }
+        let noun = snippets.count == 1 ? "snippet" : "snippets"
+        statusText = "Exported \(snippets.count) \(noun)"
+        return nil
+    }
+
+    /// Reads a backup file and merges its snippets in. Returns whether it worked and a message
+    /// saying what happened.
+    func importSnippets(from url: URL) -> (ok: Bool, message: String) {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            return (false, error.localizedDescription)
+        }
+        guard let imported = decodeSnippetBackup(data) else {
+            return (false, "This file is not a ClipTyper snippet backup.")
+        }
+        let merge = mergingSnippets(imported, into: snippets)
+        snippets = merge.snippets
+        let message = snippetImportSummary(merge)
+        statusText = message
+        return (true, message)
     }
 
     // MARK: Warnings before typing
 
     /// Shows the warnings on screen and waits for a second press of the shortcut.
     /// Nothing is typed unless that press comes; Esc or a few seconds of waiting cancels.
-    private func askToConfirm(text: String, changeCount: Int, warnings: [String]) {
+    private func askToConfirm(_ request: TypingRequest, warnings: [String]) {
         phase = .confirming
-        pendingText = text
-        pendingChangeCount = changeCount
+        pending = request
         setEscapeHotKey(true)
         statusText = "Waiting: " + warnings.joined(separator: "; ")
         cancelHUDHide()
-        hud = .warning(lines: warnings,
-                       hint: "\(shortcutLabel(shortcut)) again to type anyway · esc to cancel")
+        let keys = shortcutLabel(request.triggerShortcut ?? shortcut)
+        hud = .warning(lines: warnings, hint: "\(keys) again to type anyway · esc to cancel")
 
         let timeout = DispatchWorkItem { [weak self] in
             self?.cancelConfirmation()
@@ -431,7 +580,7 @@ final class AppModel: ObservableObject {
     private func endConfirmation() {
         confirmTimeout?.cancel()
         confirmTimeout = nil
-        pendingText = nil
+        pending = nil
         phase = .idle
         setEscapeHotKey(false)
     }
@@ -464,7 +613,8 @@ final class AppModel: ObservableObject {
         if isRecording { return }
         isRecording = true
         recordHint = "F-keys work on their own. Other keys need ⌃, ⌥ or ⌘. Esc cancels."
-        hotKeys.unregister(id: HotKeyID.main)
+        // Global shortcuts would catch the keys before the recorder sees them.
+        applyHotKeys()
         recordMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             self?.handleRecording(event)
             return nil
@@ -478,7 +628,7 @@ final class AppModel: ObservableObject {
             recordMonitor = nil
         }
         isRecording = false
-        applyHotKey()
+        applyHotKeys()
     }
 
     private func handleRecording(_ event: NSEvent) {

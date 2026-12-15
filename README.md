@@ -29,6 +29,8 @@ Tested with:
 
 - Global shortcut (default ⌃⌥V) that you can rebind to any key combination or a single F-key
 - Small progress bar at the top of the screen while typing; **Esc** stops it
+- Stops by itself if another app comes to the front, so the rest of the text never lands in
+  the wrong window
 - Warnings before typing starts: Caps Lock on, characters that cannot be typed, very long text
 - Menu-bar panel with an on/off switch, clipboard size, speed and mode controls
 - Two typing modes:
@@ -37,7 +39,8 @@ Tested with:
 - Converts tabs to spaces, so Tab does not trigger autocomplete in PowerShell
 - **PowerShell mode**: line breaks typed as Shift+Return, so a multi-line script arrives as one
   block and runs once at the end
-- Optional **snippets**: save text you type often and type it from the panel
+- Optional **snippets**: save text you type often and type it from the panel, or with
+  ⌃⌥1 to ⌃⌥9 from any app; export and import them as a file
 - Replaces curly quotes and long dashes with their plain forms in Key presses mode
 - Optional: clear the clipboard after typing, for passwords. It is kept if any character was skipped
 - Launch at login
@@ -87,6 +90,11 @@ macOS requires this permission for any app that presses keys for you.
 A small bar at the top of the screen shows the progress. Press **Esc**, press the shortcut
 again, or click the menu-bar icon to stop.
 
+Typing also stops by itself if another app comes to the front: you clicked something else, or
+a window popped up. Key presses always go to the app in front, so without this the rest of the
+text would land there. The bar says which app took over. Switching between windows of the same
+app (two RDP sessions in Windows App, say) is not noticed.
+
 <p align="center">
   <img src="docs/hud.png" width="305" alt="Progress bar and warning shown at the top of the screen">
 </p>
@@ -125,10 +133,20 @@ Shift+Return is just Return, so the mode makes no difference there.
 Turn on **Snippets** in the panel's options to show a Snippets card. Click **+** to add a
 snippet, or to save what is on the clipboard as one. Click **Type** next to a snippet to type
 it into the window you were in, with the same settings as the clipboard. Turning the option off
-hides the card and keeps the snippets.
+hides the card, switches off the snippet shortcuts and keeps the snippets.
+
+**Shortcuts**: ⌃⌥1 types the first snippet, ⌃⌥2 the second, up to ⌃⌥9 for the ninth, from
+any app, just like the main shortcut. The panel shows each snippet's shortcut next to it.
+Right-click a snippet and choose **Move Up** or **Move Down** to change which one gets which
+number. Warnings work the same way: press the same snippet shortcut again to type anyway.
+
+**Backup**: the **⋯** menu on the Snippets card has **Export Snippets…**, which saves all
+snippets to a JSON file, and **Import Snippets…**, which reads one back, on this Mac or
+another. Importing keeps the snippets you have. A snippet that came from this Mac replaces its
+older version instead of appearing twice.
 
 Snippets are saved unencrypted in ClipTyper's settings on your Mac, so do not store passwords
-in them.
+in them. An exported file is plain text too: anyone who opens it can read the snippets.
 
 ## Things to know
 
@@ -142,8 +160,9 @@ in them.
 - **F-keys on a MacBook** only act as F-keys with Fn held, unless "Use F1, F2, etc. keys as
   standard function keys" is turned on in Keyboard settings.
 - **The shortcut is global**: the combination you choose no longer reaches other apps or the
-  remote session while ClipTyper is switched on. Esc is only taken over while ClipTyper is
-  typing or showing a warning.
+  remote session while ClipTyper is switched on. The same goes for ⌃⌥1 to ⌃⌥9 while snippets
+  are on, but only for the numbers that have a snippet. Esc is only taken over while ClipTyper
+  is typing or showing a warning.
 
 ## Keeping the permission across rebuilds
 
@@ -197,7 +216,7 @@ Every push is also built and tested automatically (the **Build** workflow).
 Sources/ClipTyper/
   main.swift             entry point
   AppDelegate.swift      menu-bar icon and the panel that opens from it
-  AppModel.swift         settings, the shortcut, and the "type the clipboard" flow
+  AppModel.swift         settings, the shortcuts, and the "type the clipboard" flow
   PanelView.swift        the panel's layout
   HUD.swift              the on-screen progress bar
   Typer.swift            posts the key events
@@ -205,7 +224,8 @@ Sources/ClipTyper/
   Shortcut.swift         shortcut model and its display name
   KeyMap.swift           which physical key produces which character
   TextPreparation.swift  text clean-up, line breaks, pre-typing checks and estimates
-  Snippets.swift         saved snippets and the window to edit them
+  FocusGuard.swift       stops typing when another app comes to the front
+  Snippets.swift         saved snippets, their shortcuts and backup file, and the editor
 Tests/ClipTyperTests/    unit tests for the key map, the text checks and snippets
 Resources/AppIcon.icns   app icon
 build.sh                 builds, signs and installs the app
