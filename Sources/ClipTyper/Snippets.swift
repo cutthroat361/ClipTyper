@@ -1,5 +1,6 @@
 import Cocoa
 import SwiftUI
+import Carbon.HIToolbox
 
 // MARK: - Model
 
@@ -40,6 +41,35 @@ func upserting(_ snippet: Snippet, into list: [Snippet]) -> [Snippet] {
     return result
 }
 
+/// The list with the snippet moved up (negative offset) or down, stopping at either end.
+func movingSnippet(id: UUID, by offset: Int, in list: [Snippet]) -> [Snippet] {
+    guard let from = list.firstIndex(where: { $0.id == id }) else { return list }
+    let to = min(max(from + offset, 0), list.count - 1)
+    guard to != from else { return list }
+    var result = list
+    let snippet = result.remove(at: from)
+    result.insert(snippet, at: to)
+    return result
+}
+
+// MARK: - Shortcuts
+
+/// The digit keys 1 to 9. With ⌃⌥ they type the first nine snippets, in list order.
+/// (Their key codes are not in numeric order, so they are listed one by one.)
+let snippetShortcutKeys: [Int] = [
+    kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
+    kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9,
+]
+
+/// ⌃⌥1 for the first snippet up to ⌃⌥9 for the ninth; nil past that.
+func snippetShortcut(at index: Int) -> Shortcut? {
+    guard index >= 0, index < snippetShortcutKeys.count else { return nil }
+    return Shortcut(keyCode: UInt32(snippetShortcutKeys[index]),
+                    modifiers: UInt32(controlKey | optionKey))
+}
+
+// MARK: - Saving
+
 // Snippets are kept in the app's preferences as JSON. They are not encrypted.
 
 func encodeSnippets(_ snippets: [Snippet]) -> Data? {
@@ -51,6 +81,79 @@ func decodeSnippets(_ data: Data?) -> [Snippet] {
         return []
     }
     return snippets
+}
+
+// MARK: - Backup file
+
+/// Marks a file as a ClipTyper snippet backup, so an unrelated JSON file is not read as one.
+let snippetBackupFormat = "ClipTyper snippets"
+
+/// What Export writes: a readable JSON file with all snippets.
+struct SnippetBackup: Codable {
+    var format: String
+    var version: Int
+    var snippets: [Snippet]
+}
+
+func encodeSnippetBackup(_ snippets: [Snippet]) -> Data? {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    return try? encoder.encode(SnippetBackup(format: snippetBackupFormat, version: 1, snippets: snippets))
+}
+
+/// The snippets in a backup file, or nil if it is not one. A plain JSON list of snippets is
+/// accepted too.
+func decodeSnippetBackup(_ data: Data) -> [Snippet]? {
+    let decoder = JSONDecoder()
+    if let backup = try? decoder.decode(SnippetBackup.self, from: data) {
+        return backup.format == snippetBackupFormat ? backup.snippets : nil
+    }
+    return try? decoder.decode([Snippet].self, from: data)
+}
+
+/// The result of importing: the new list and what happened to each imported snippet.
+struct SnippetMerge: Equatable {
+    var snippets: [Snippet]
+    /// Not in the list before; added at the end.
+    var added = 0
+    /// Same snippet (same id) with a different name or text; replaced in place.
+    var updated = 0
+    /// Already in the list exactly like this.
+    var unchanged = 0
+}
+
+/// Adds imported snippets to the list. A snippet that was exported from this list and imported
+/// back replaces its original instead of appearing twice.
+func mergingSnippets(_ imported: [Snippet], into list: [Snippet]) -> SnippetMerge {
+    var merge = SnippetMerge(snippets: list)
+    for snippet in imported {
+        if let index = merge.snippets.firstIndex(where: { $0.id == snippet.id }) {
+            if merge.snippets[index] == snippet {
+                merge.unchanged += 1
+            } else {
+                merge.snippets[index] = snippet
+                merge.updated += 1
+            }
+        } else {
+            merge.snippets.append(snippet)
+            merge.added += 1
+        }
+    }
+    return merge
+}
+
+/// "Imported 5 snippets: 3 new, 1 updated, 1 already here"
+func snippetImportSummary(_ merge: SnippetMerge) -> String {
+    let total = merge.added + merge.updated + merge.unchanged
+    if total == 0 {
+        return "The file has no snippets"
+    }
+    var parts: [String] = []
+    if merge.added > 0 { parts.append("\(merge.added) new") }
+    if merge.updated > 0 { parts.append("\(merge.updated) updated") }
+    if merge.unchanged > 0 { parts.append("\(merge.unchanged) already here") }
+    let noun = total == 1 ? "snippet" : "snippets"
+    return "Imported \(total) \(noun): " + parts.joined(separator: ", ")
 }
 
 // MARK: - Editor
